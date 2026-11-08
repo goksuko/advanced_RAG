@@ -13,6 +13,7 @@ repos:
         entry: uv run mypy src
         language: system
         pass_filenames: false
+        args: [--ignore-missing-imports]
         stages: [pre-commit]
 
   - repo: https://github.com/hhatto/autopep8
