@@ -1,0 +1,27 @@
+[project]
+name = "advanced-rag"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "GoksuKO", email = "goksuk@gmail.com" }
+]
+requires-python = ">=3.10"
+dependencies = [
+    "autopep8>=2.3.2",
+    "fire>=0.7.1",
+    "flake8>=7.4.1",
+    "isort>=9.0.2",
+    "mypy>=2.4.1",
+    "pre-commit>=4.6.2",
+    "pydocstyle>=6.3.0",
+    "pytest>=9.2.0",
+    "tqdm>=4.70.1",
+]
+
+[project.scripts]
+advanced-rag = "advanced_rag:main"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
