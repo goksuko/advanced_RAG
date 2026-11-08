@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
 import fire
 from tqdm import tqdm
+
+from advanced_rag.indexer import index_directory
 
 _TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 _QUERY_FIELDS = ("query", "question", "prompt", "input", "text")
@@ -168,7 +171,7 @@ def _resolve_index_path(index_path: str) -> Path:
 
 
 def index(
-    max_chunk_size: int = 10,
+    max_chunk_size: int = 800,
     raw_directory: str = "data/raw",
     processed_directory: str = "data/processed",
 ) -> None:
@@ -186,37 +189,31 @@ def index(
         )
         return
 
+    start_time = time.perf_counter()
     raw_path = Path(raw_directory)
-    if not raw_path.is_dir():
-        print(f"Error: raw directory not found: {raw_path}", file=sys.stderr)
+    progress = tqdm(desc="Indexing files", unit="file")
+    try:
+        chunks, file_count, skipped = index_directory(
+            raw_path,
+            max_chunk_size,
+            on_file=lambda _: progress.update(1),
+        )
+    except (FileNotFoundError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
         return
+    finally:
+        progress.close()
 
-    files = sorted(path for path in raw_path.rglob("*") if path.is_file())
-    chunks: list[dict[str, Any]] = []
-    for file_path in tqdm(files, desc="Indexing files", unit="file"):
-        try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
-        except OSError as error:
-            print(f"Warning: skipping {file_path}: {error}", file=sys.stderr)
-            continue
-        relative_source = file_path.relative_to(raw_path).as_posix()
-        for start in range(0, len(text), max_chunk_size):
-            chunk_text = text[start: start + max_chunk_size]
-            if chunk_text.strip():
-                chunks.append(
-                    {
-                        "id": len(chunks),
-                        "source": relative_source,
-                        "text": chunk_text,
-                    }
-                )
+    for warning in skipped:
+        print(f"Warning: skipping {warning}", file=sys.stderr)
 
     output_path = Path(processed_directory) / "index.json"
     _write_json(output_path, {"version": 1, "chunks": chunks})
     print(
-        f"Indexed {len(chunks)} chunks from {len(files)} files into "
+        f"Indexed {len(chunks)} chunks from {file_count} files into "
         f"{output_path}."
     )
+    print(f"Total time: {time.perf_counter() - start_time:.2f} seconds")
 
 
 def search(

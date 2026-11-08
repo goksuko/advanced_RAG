@@ -10,6 +10,7 @@ help:
 	@echo "  make debug        Run the application in debug mode"
 	@echo "  make test         Run the test suite"
 	@echo "  make pre-commit   Run all pre-commit hooks"
+	@echo "  make index        Index the source"
 	@echo "  make clean        Remove generated caches"
 	@echo "  make fclean       Remove generated caches and the virtual environment"
 	@echo "  make lint         Run standard linting and type checks"
@@ -61,6 +62,10 @@ pre-commit:
 	$(call print_blue,Running pre-commit hooks)
 	uv run pre-commit run --all-files
 
+index:
+	$(call print_blue,Indexing the source)
+	$(UV_PY) -m src index --max-chunk-size 200
+
 clean:
 	$(call print_yellow,Cleaning up)
 ifeq ($(OS),Windows_NT)
@@ -95,4 +100,4 @@ all: install run
 re: fclean all
 	$(call print_blue,Rebuild complete)
 
-.PHONY: all clean fclean re install run run-offline debug test lint lint-strict pre-commit help
+.PHONY: all clean fclean re install run run-offline debug test lint lint-strict pre-commit help index
