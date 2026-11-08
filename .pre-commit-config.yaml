@@ -1,0 +1,44 @@
+repos:
+  - repo: local
+    hooks:
+      - id: pytest
+        name: Test with pytest
+        entry: uv run pytest
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: mypy
+        name: Type-check with mypy
+        entry: uv run mypy src
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
+  - repo: https://github.com/hhatto/autopep8
+    rev: v2.3.2
+    hooks:
+      - id: autopep8
+        name: Format with autopep8
+        args: [--in-place, --aggressive]
+
+  - repo: https://github.com/pycqa/flake8
+    rev: 7.4.1
+    hooks:
+      - id: flake8
+        name: Lint with flake8
+        additional_dependencies: [flake8-docstrings==1.7.0]
+
+  - repo: https://github.com/pycqa/pydocstyle
+    rev: 6.3.0
+    hooks:
+      - id: pydocstyle
+        name: Check docstrings (PEP 257)
+        args: [--convention=pep257]
+        additional_dependencies: [tomli] # pydocstyle needs it to read pyproject.toml
+
+  - repo: https://github.com/pycqa/isort
+    rev: 6.0.1
+    hooks:
+      - id: isort
+        name: Sort imports with isort
