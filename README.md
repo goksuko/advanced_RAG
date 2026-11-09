@@ -36,3 +36,38 @@ The index command also accepts `--raw_directory` and `--processed_directory`.
 Search commands accept `--index_path`, so input and output locations can be
 changed without modifying the source code. Long-running commands display
 progress bars with `tqdm`.
+
+## Lexical retrieval choice
+
+The required classic lexical retrieval method is **BM25**.
+
+BM25 is a good fit for this vLLM documentation and source-code corpus because
+it gives strong results for exact technical terms such as
+`load_lora_adapter`, `skip_sampler_cpu_output`, class names, and configuration
+keys. It also handles chunks with different lengths more reliably than a
+simple term-frequency score.
+
+BM25 improves on basic TF-IDF in two important ways:
+
+1. **Term-frequency saturation:** seeing a term many times does not make a
+   chunk proportionally more relevant.
+2. **Document-length normalization:** long source-code or documentation chunks
+   do not automatically score higher just because they contain more text.
+
+TF-IDF is simpler and may be useful as an educational or diagnostic baseline,
+but implementing both methods would add separate indexes, scoring paths,
+evaluation cases, and cache invalidation rules without much practical benefit
+for the first version.
+
+The planned retrieval progression is:
+
+```text
+token-overlap search  -> comparison baseline
+BM25                  -> required lexical retrieval
+all-MiniLM-L6-v2      -> semantic retrieval
+BM25 + semantic       -> hybrid retrieval
+```
+
+BM25 and semantic retrieval are complementary: BM25 preserves precision for
+exact identifiers, while semantic embeddings improve matching for paraphrases
+and conceptually similar questions.

@@ -1,0 +1,405 @@
+"""Lexical retrieval and dataset search operations."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Iterable
+
+from rank_bm25 import BM25Okapi
+from tqdm import tqdm
+
+_TOKEN_PATTERN = re.compile(r"[^\W\s]+", re.UNICODE)
+_QUERY_FIELDS = ("query", "question", "prompt", "input", "text")
+_SOURCE_FIELDS = (
+    "sources",
+    "source",
+    "relevant_sources",
+    "gold_sources",
+    "ground_truth",
+    "documents",
+    "contexts",
+    "context",
+)
+
+
+class CliError(ValueError):
+    """Represent an expected, user-facing CLI error."""
+
+
+def _tokens(value: str) -> list[str]:
+    return [
+        token.lower()
+        for token in _TOKEN_PATTERN.findall(value)
+    ]
+
+
+def positive_k(value: int) -> int:
+    """Validate a requested result count."""
+    if value <= 0:
+        raise CliError("k must be greater than zero.")
+    if value > 50:
+        raise CliError("k must be less than or equal to 50.")
+    return value
+
+
+def read_json(path: Path) -> Any:
+    """Read JSON and convert filesystem errors to CLI errors."""
+    try:
+        with path.open(encoding="utf-8") as file:
+            return json.load(file)
+    except FileNotFoundError as error:
+        raise CliError(f"File not found: {path}") from error
+    except json.JSONDecodeError as error:
+        raise CliError(f"Malformed JSON in {path}: {error.msg}.") from error
+    except OSError as error:
+        raise CliError(f"Could not read {path}: {error}") from error
+
+
+def write_json(path: Path, value: Any) -> None:
+    """Write JSON and convert filesystem errors to CLI errors."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as file:
+            json.dump(value, file, indent=2, ensure_ascii=False)
+            file.write("\n")
+    except OSError as error:
+        raise CliError(f"Could not write {path}: {error}") from error
+
+
+def load_index(index_path: Path) -> list[dict[str, Any]]:
+    """Load valid searchable chunks from an index file."""
+    data = read_json(index_path)
+    if not isinstance(data, dict) or not isinstance(data.get("chunks"), list):
+        raise CliError(f"Invalid index format in {index_path}.")
+    return [
+        chunk
+        for chunk in data["chunks"]
+        if isinstance(chunk, dict)
+        and isinstance(chunk.get("text"), str)
+        and isinstance(chunk.get("source"), str)
+    ]
+
+
+def records(data: Any) -> list[dict[str, Any]]:
+    """Extract records from supported dataset JSON shapes."""
+    if isinstance(data, list):
+        values = data
+    elif isinstance(data, dict):
+        values = next(
+            (
+                data[key]
+                for key in ("data", "items", "records", "questions")
+                if isinstance(data.get(key), list)
+            ),
+            [data],
+        )
+    else:
+        raise CliError("Dataset JSON must contain an object or an array.")
+
+    return [record for record in values if isinstance(record, dict)]
+
+
+def record_query(record: dict[str, Any]) -> str:
+    """Extract a query string from a dataset record."""
+    for field in _QUERY_FIELDS:
+        value = record.get(field)
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def as_source_names(value: Any) -> set[str]:
+    """Normalize source references from supported dataset structures."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, list):
+        names: set[str] = set()
+        for item in value:
+            if isinstance(item, str):
+                names.add(item)
+            elif isinstance(item, dict):
+                names.update(as_source_names(
+                    item.get("source", item.get("path", ""))))
+        return names
+    if isinstance(value, dict):
+        return as_source_names(value.get("source", value.get("path", "")))
+    return set()
+
+
+def record_sources(record: dict[str, Any]) -> set[str]:
+    """Extract normalized ground-truth sources from a dataset record."""
+    sources: set[str] = set()
+    for field in _SOURCE_FIELDS:
+        if field in record:
+            sources.update(as_source_names(record[field]))
+    return sources
+
+
+def record_id(record: dict[str, Any], position: int) -> str:
+    """Return a stable dataset record identifier."""
+    for field in ("id", "question_id", "query_id"):
+        value = record.get(field)
+        if value is not None:
+            return str(value)
+    return str(position)
+
+
+def _search_chunks_token_overlap(
+    chunks: Iterable[dict[str, Any]], query: str, k: int
+) -> list[dict[str, Any]]:
+    if not query.strip() or k == 0:
+        return []
+    query_tokens = set(_tokens(query))
+    if not query_tokens:
+        return []
+
+    scored: list[dict[str, Any]] = []
+    for chunk in chunks:
+        chunk_tokens = set(_tokens(str(chunk["text"])))
+        overlap = query_tokens.intersection(chunk_tokens)
+        if not overlap:
+            continue
+        score = len(overlap) / len(query_tokens)
+        scored.append(
+            {
+                "source": chunk["source"],
+                "text": chunk["text"],
+                "score": round(score, 6),
+                "chunk_id": chunk.get("id"),
+            }
+        )
+    scored.sort(key=lambda result: (-result["score"], result["source"]))
+    return scored[:k]
+
+
+def _search_chunks_bm25(
+    chunks: list[dict[str, Any]], query: str, k: int
+) -> list[dict[str, Any]]:
+    """Return BM25-ranked chunks for a query."""
+    if not query.strip() or k == 0:
+        return []
+    query_tokens = _tokens(query)
+    if not query_tokens:
+        return []
+
+    tokenized_chunks = [_tokens(str(chunk["text"])) for chunk in chunks]
+    if not tokenized_chunks:
+        return []
+    bm25 = BM25Okapi(tokenized_chunks)
+    scores = bm25.get_scores(query_tokens)
+    scored = [
+        {
+            "source": chunk["source"],
+            "text": chunk["text"],
+            "score": round(float(score), 6),
+            "chunk_id": chunk.get("id"),
+        }
+        for chunk, score in zip(chunks, scores)
+        if set(query_tokens).intersection(_tokens(str(chunk["text"])))
+    ]
+    scored.sort(key=lambda result: (-result["score"], result["source"]))
+    return scored[:k]
+
+
+def search_chunks(
+    chunks: list[dict[str, Any]],
+    query: str,
+    k: int,
+    retrieval_method: str = "bm25",
+) -> list[dict[str, Any]]:
+    """Search chunks using the selected lexical retrieval method."""
+    if retrieval_method == "bm25":
+        return _search_chunks_bm25(chunks, query, k)
+    if retrieval_method == "token_overlap":
+        return _search_chunks_token_overlap(chunks, query, k)
+    raise CliError(
+        "retrieval_method must be 'bm25' or 'token_overlap'."
+    )
+
+
+def search(
+    query: str = "",
+    k: int = 5,
+    index_path: str = "data/processed/index.json",
+    retrieval_method: str = "bm25",
+) -> None:
+    """Return the top-k indexed sources for one query."""
+    if not isinstance(query, str) or not query.strip():
+        print(json.dumps({"query": query, "results": []}, indent=2))
+        return
+    try:
+        k = positive_k(k)
+        results = search_chunks(
+            load_index(Path(index_path)), query, k, retrieval_method
+        )
+    except CliError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return
+    print(json.dumps({"query": query, "results": results},
+          indent=2, ensure_ascii=False))
+
+
+def search_dataset(
+    dataset_path: str,
+    k: int = 5,
+    save_directory: str = "data/processed",
+    index_path: str = "data/processed/index.json",
+    retrieval_method: str = "bm25",
+) -> None:
+    """Search every query in a dataset and save its results."""
+    try:
+        k = positive_k(k)
+        chunks = load_index(Path(index_path))
+        dataset_records = records(read_json(Path(dataset_path)))
+        results = []
+        for position, record in enumerate(
+            tqdm(dataset_records, desc="Searching dataset", unit="query")
+        ):
+            query = record_query(record)
+            hits = search_chunks(chunks, query, k, retrieval_method)
+            results.append(
+                {
+                    "id": record_id(record, position),
+                    "query": query,
+                    "sources": [hit["source"] for hit in hits],
+                    "results": hits,
+                }
+            )
+    except CliError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return
+
+    output_path = Path(save_directory) / "StudentSearchResults.json"
+    write_json(output_path, {"results": results})
+    print(f"Saved {len(results)} search results to {output_path}.")
+
+
+def _answer_from_hits(query: str, hits: list[dict[str, Any]]) -> str:
+    if not query.strip():
+        return "No answer could be generated because the query is empty."
+    if not hits:
+        return "No relevant context was found."
+    context = " ".join(str(hit["text"]).strip() for hit in hits)
+    return f"Based on the retrieved context: {context}"
+
+
+def answer(
+    query: str = "",
+    k: int = 5,
+    index_path: str = "data/processed/index.json",
+    retrieval_method: str = "bm25",
+) -> None:
+    """Answer one query using the retrieved indexed context."""
+    if not isinstance(query, str) or not query.strip():
+        print(
+            json.dumps(
+                {
+                    "query": query,
+                    "answer": (
+                        "No answer could be generated because "
+                        "the query is empty."
+                    ),
+                    "results": [],
+                },
+                indent=2,
+            )
+        )
+        return
+    try:
+        k = positive_k(k)
+        hits = search_chunks(
+            load_index(Path(index_path)), query, k, retrieval_method
+        )
+    except CliError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return
+    print(
+        json.dumps(
+            {"query": query, "answer": _answer_from_hits(
+                query, hits), "results": hits},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+
+def answer_dataset(
+    student_search_results_path: str,
+    save_directory: str = "data/processed",
+) -> None:
+    """Generate answers for StudentSearchResults JSON."""
+    try:
+        data = read_json(Path(student_search_results_path))
+        if not isinstance(data, dict) or not isinstance(
+                data.get("results"), list):
+            raise CliError(
+                "StudentSearchResults JSON must contain a results array.")
+        output_results = []
+        for item in tqdm(
+                data["results"], desc="Answering dataset", unit="query"):
+            if not isinstance(item, dict):
+                continue
+            query = str(item.get("query", ""))
+            hits = item.get("results", [])
+            if not isinstance(hits, list):
+                hits = []
+            output_results.append(
+                {**item, "answer": _answer_from_hits(query, hits)})
+    except CliError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return
+
+    output_path = Path(save_directory) / "StudentSearchResultsAndAnswer.json"
+    write_json(output_path, {"results": output_results})
+    print(f"Saved {len(output_results)} answers to {output_path}.")
+
+
+def evaluate(
+    student_search_results_path: str,
+    dataset_path: str,
+) -> None:
+    """Report mean recall@k against sources in a ground-truth dataset."""
+    try:
+        result_data = read_json(Path(student_search_results_path))
+        if not isinstance(result_data, dict) or not isinstance(
+            result_data.get("results"), list
+        ):
+            raise CliError(
+                "StudentSearchResults JSON must contain a results array.")
+        expected_records = records(read_json(Path(dataset_path)))
+        expected_by_id = {
+            record_id(record, position): record
+            for position, record in enumerate(expected_records)
+        }
+        recalls: list[float] = []
+        for position, item in enumerate(
+            tqdm(result_data["results"],
+                 desc="Evaluating results", unit="query")
+        ):
+            if not isinstance(item, dict):
+                continue
+            expected = expected_by_id.get(str(item.get("id", position)))
+            if expected is None and position < len(expected_records):
+                expected = expected_records[position]
+            gold = record_sources(expected or {})
+            retrieved = as_source_names(item.get("sources", []))
+            if gold:
+                recalls.append(len(gold & retrieved) / len(gold))
+        recall = sum(recalls) / len(recalls) if recalls else 0.0
+    except CliError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return
+
+    print(
+        json.dumps(
+            {
+                "metric": "recall@k",
+                "recall": round(recall, 6),
+                "evaluated_queries": len(recalls),
+            },
+            indent=2,
+        )
+    )
