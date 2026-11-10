@@ -10,8 +10,8 @@ from pathlib import Path
 import fire
 from tqdm import tqdm
 
-from advanced_rag.indexer import index_directory
-from advanced_rag.searcher import (
+from .indexer import index_directory
+from .searcher import (
     answer,
     answer_dataset,
     evaluate,

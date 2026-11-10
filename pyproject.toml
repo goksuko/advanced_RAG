@@ -25,11 +25,15 @@ dependencies = [
 ]
 
 [project.scripts]
-advanced-rag = "advanced_rag:main"
+advanced-rag = "src:main"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "src"
+module-root = ""
 
 [tool.ruff]
 target-version = "py310"

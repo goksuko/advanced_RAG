@@ -1,7 +1,7 @@
 """Tests for source-aware indexing."""
 
 
-from advanced_rag.indexer import chunk_text
+from src.indexer import chunk_text
 
 
 def test_python_chunking_preserves_module_and_symbol_metadata() -> None:

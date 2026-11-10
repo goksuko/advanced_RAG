@@ -1,7 +1,7 @@
 """Tests for the advanced-rag package entry point."""
 
-from advanced_rag import main
-from advanced_rag.searcher import search_chunks
+from src import main
+from src.searcher import search_chunks
 
 
 def test_main(capsys) -> None:

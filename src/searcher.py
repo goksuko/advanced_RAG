@@ -188,7 +188,14 @@ def _search_chunks_bm25(
     tokenized_chunks = [_tokens(str(chunk["text"])) for chunk in chunks]
     if not tokenized_chunks:
         return []
-    bm25 = BM25Okapi(tokenized_chunks)
+    bm25 = BM25Okapi(
+        tqdm(
+            tokenized_chunks,
+            desc="Building BM25 index",
+            unit="chunk",
+            leave=False,
+        )
+    )
     scores = bm25.get_scores(query_tokens)
     scored = [
         {

@@ -33,6 +33,11 @@ uv run python -m src evaluate --student_search_results_path data/processed/Stude
 ```
 
 The index command also accepts `--raw_directory` and `--processed_directory`.
+It writes two files to the processed directory: `index.json` (chunks and their
+lexical tokens) and `bm25.pkl` (the BM25 model built from those tokens). Search
+loads `bm25.pkl` instead of rebuilding it; if the file is missing or does not
+match `index.json`, it is rebuilt in memory from the stored tokens. Keep the
+two files together and re-run `index` after changing the tokenizer.
 Search commands accept `--index_path`, so input and output locations can be
 changed without modifying the source code. Long-running commands display
 progress bars with `tqdm`.
@@ -46,6 +51,38 @@ it gives strong results for exact technical terms such as
 `load_lora_adapter`, `skip_sampler_cpu_output`, class names, and configuration
 keys. It also handles chunks with different lengths more reliably than a
 simple term-frequency score.
+
+BM25 (Best Matching 25) is a classic probabilistic lexical search algorithm
+that ranks documents by how relevant they are to a search query. Unlike
+semantic search, which uses vector embeddings to match concepts and synonyms,
+BM25 relies on exact term matches.
+
+### How BM25 works
+
+BM25 scores a document using three main signals:
+
+- **Term frequency:** how often query terms appear in the document, with
+  diminishing returns for repeated occurrences.
+- **Term rarity:** how informative each query term is across the collection.
+- **Document length:** how the document's length compares with the collection's
+  average, so longer documents are not automatically favored.
+
+### Key parameters
+
+BM25 commonly uses two parameters:
+
+- **`k1`** controls how quickly the benefit of repeated term occurrences
+  saturates.
+- **`b`** controls how strongly document length affects the score.
+
+### BM25 vs. semantic search
+
+| Feature | BM25 (lexical / sparse) | Dense vector search (semantic) |
+| --- | --- | --- |
+| Matching | Exact keyword or token matches | Concepts, synonyms, and paraphrases |
+| Speed and cost | Low compute cost; no embedding generation | Higher compute cost for embeddings and vector search |
+| Interpretability | Transparent term-based scoring | Less transparent neural similarity scores |
+| Blind spot | May miss synonyms or conceptual phrasing | May miss exact IDs, rare SKUs, or specific jargon |
 
 BM25 improves on basic TF-IDF in two important ways:
 
