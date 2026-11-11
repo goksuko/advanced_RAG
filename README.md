@@ -117,3 +117,22 @@ BM25 + semantic       -> hybrid retrieval
 BM25 and semantic retrieval are complementary: BM25 preserves precision for
 exact identifiers, while semantic embeddings improve matching for paraphrases
 and conceptually similar questions.
+
+## Semantic retrieval
+
+Indexing also builds a CPU vector index with
+`sentence-transformers/all-MiniLM-L6-v2`. The chunk metadata remains in
+`index.json`; normalized embeddings and their chunk IDs are stored beside it
+in `index.semantic.npz`. The model is downloaded on first use and must be
+available locally for offline indexing.
+
+Select dense cosine-similarity retrieval for one query or a dataset with
+`--retrieval_method semantic`:
+
+```powershell
+uv run python -m src search "How are adapter weights loaded?" --k 5 --retrieval_method semantic
+uv run python -m src search_dataset --dataset_path data/questions.json --k 5 --retrieval_method semantic
+```
+
+BM25 remains the default. Semantic requests report an error if the model or
+vector index is unavailable rather than falling back to lexical retrieval.

@@ -25,12 +25,18 @@ endef
 define print_yellow
 	@powershell -NoProfile -Command "Write-Host '$(1)' -ForegroundColor Yellow"
 endef
+define print_green
+	@powershell -NoProfile -Command "Write-Host '$(1)' -ForegroundColor Green"
+endef
 else
 define print_blue
 	@printf '\033[0;34m%s\033[0m\n' "$(1)"
 endef
 define print_yellow
 	@printf '\033[0;33m%s\033[0m\n' "$(1)"
+endef
+define print_green
+	@printf '\033[0;32m%s\033[0m\n' "$(1)"
 endef
 endif
 

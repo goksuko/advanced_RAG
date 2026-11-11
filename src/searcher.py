@@ -11,6 +11,8 @@ from typing import Any, Iterable
 from rank_bm25 import BM25Okapi
 from tqdm import tqdm
 
+from .semantic import SemanticIndexError, search_vector_index
+
 _TOKEN_PATTERN = re.compile(r"[^\W\s]+", re.UNICODE)
 _QUERY_FIELDS = ("query", "question", "prompt", "input", "text")
 _SOURCE_FIELDS = (
@@ -258,15 +260,31 @@ def search_chunks(
     query: str,
     k: int,
     retrieval_method: str = "bm25",
+    vector_index_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Search chunks using the selected lexical retrieval method."""
+    """Search chunks using the selected retrieval method."""
     if retrieval_method == "bm25":
         return _search_chunks_bm25(chunks, query, k)
     if retrieval_method == "token_overlap":
         return _search_chunks_token_overlap(chunks, query, k)
+    if retrieval_method == "semantic":
+        if vector_index_path is None:
+            raise CliError(
+                "A vector index path is required for semantic retrieval."
+            )
+        try:
+            return search_vector_index(
+                chunks, query, k, vector_index_path
+            )
+        except SemanticIndexError as error:
+            raise CliError(str(error)) from error
     raise CliError(
-        "retrieval_method must be 'bm25' or 'token_overlap'."
+        "retrieval_method must be 'bm25', 'semantic', or 'token_overlap'."
     )
+
+
+def _vector_index_path(index_path: Path) -> Path:
+    return index_path.with_name(f"{index_path.stem}.semantic.npz")
 
 
 def search(
@@ -281,8 +299,13 @@ def search(
         return
     try:
         k = positive_k(k)
+        index_file = Path(index_path)
         results = search_chunks(
-            load_index(Path(index_path)), query, k, retrieval_method
+            load_index(index_file),
+            query,
+            k,
+            retrieval_method,
+            _vector_index_path(index_file),
         )
     except CliError as error:
         print(f"Error: {error}", file=sys.stderr)
@@ -301,14 +324,21 @@ def search_dataset(
     """Search every query in a dataset and save its results."""
     try:
         k = positive_k(k)
-        chunks = load_index(Path(index_path))
+        index_file = Path(index_path)
+        chunks = load_index(index_file)
         dataset_records = records(read_json(Path(dataset_path)))
         results = []
         for position, record in enumerate(
             tqdm(dataset_records, desc="Searching dataset", unit="query")
         ):
             query = record_query(record)
-            hits = search_chunks(chunks, query, k, retrieval_method)
+            hits = search_chunks(
+                chunks,
+                query,
+                k,
+                retrieval_method,
+                _vector_index_path(index_file),
+            )
             results.append(
                 {
                     "id": record_id(record, position),
@@ -359,8 +389,13 @@ def answer(
         return
     try:
         k = positive_k(k)
+        index_file = Path(index_path)
         hits = search_chunks(
-            load_index(Path(index_path)), query, k, retrieval_method
+            load_index(index_file),
+            query,
+            k,
+            retrieval_method,
+            _vector_index_path(index_file),
         )
     except CliError as error:
         print(f"Error: {error}", file=sys.stderr)

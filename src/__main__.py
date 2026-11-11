@@ -21,6 +21,7 @@ from .searcher import (
     search_dataset,
     write_index_json,
 )
+from .semantic import SemanticIndexError, write_vector_index
 
 
 def index(
@@ -46,6 +47,9 @@ def index(
     start_time = time.perf_counter()
     raw_path = Path(raw_directory)
     output_path = Path(processed_directory) / "index.json"
+    vector_index_path = output_path.with_name(
+        f"{output_path.stem}.semantic.npz"
+    )
     previous_chunks = None
     previous_file_hashes = None
     incremental_ready = False
@@ -107,26 +111,37 @@ def index(
     for warning in result.skipped:
         print(f"Warning: skipping {warning}", file=sys.stderr)
 
-    write_index_json(
-        output_path,
-        {
-            "version": 3,
-            "max_chunk_size": max_chunk_size,
-            "file_hashes": result.file_hashes,
-        },
-        result.chunks,
-    )
+    try:
+        write_vector_index(
+            result.chunks,
+            vector_index_path,
+            previous_path=vector_index_path,
+            reuse_existing=incremental_ready,
+        )
+        write_index_json(
+            output_path,
+            {
+                "version": 3,
+                "max_chunk_size": max_chunk_size,
+                "file_hashes": result.file_hashes,
+            },
+            result.chunks,
+        )
+    except (CliError, SemanticIndexError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return
     if incremental:
         print(
             f"Indexed {len(result.chunks)} chunks from {result.file_count} "
             f"files; re-indexed {result.reindexed_file_count} files and "
             f"removed {result.removed_file_count} deleted files into "
-            f"{output_path}."
+            f"{output_path} with semantic vectors at {vector_index_path}."
         )
     else:
         print(
             f"Indexed {len(result.chunks)} chunks from "
-            f"{result.file_count} files into {output_path}."
+            f"{result.file_count} files into {output_path} with semantic "
+            f"vectors at {vector_index_path}."
         )
     print(f"Total time: {time.perf_counter() - start_time:.2f} seconds")
 
