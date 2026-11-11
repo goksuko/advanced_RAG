@@ -12,12 +12,14 @@ from tqdm import tqdm
 
 from .indexer import index_directory
 from .searcher import (
+    CliError,
     answer,
     answer_dataset,
     evaluate,
+    read_json,
     search,
     search_dataset,
-    write_json,
+    write_index_json,
 )
 
 
@@ -25,6 +27,7 @@ def index(
     max_chunk_size: int = 800,
     raw_directory: str = "data/raw",
     processed_directory: str = "data/processed",
+    incremental: bool = False,
 ) -> None:
     """Ingest raw files and build a searchable JSON index."""
     if max_chunk_size <= 0:
@@ -42,12 +45,58 @@ def index(
 
     start_time = time.perf_counter()
     raw_path = Path(raw_directory)
-    progress = tqdm(desc="Indexing files", unit="file")
+    output_path = Path(processed_directory) / "index.json"
+    previous_chunks = None
+    previous_file_hashes = None
+    incremental_ready = False
+    if incremental and output_path.is_file():
+        try:
+            previous_index = read_json(output_path)
+        except CliError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return
+        if isinstance(previous_index, dict):
+            candidate_chunks = previous_index.get("chunks")
+            candidate_file_hashes = previous_index.get("file_hashes")
+            if (
+                previous_index.get("version") == 3
+                and previous_index.get("max_chunk_size") == max_chunk_size
+                and isinstance(candidate_chunks, list)
+                and all(isinstance(chunk, dict) for chunk in candidate_chunks)
+                and isinstance(candidate_file_hashes, dict)
+                and all(
+                    isinstance(source, str) and isinstance(file_hash, str)
+                    for source, file_hash in candidate_file_hashes.items()
+                )
+            ):
+                previous_chunks = candidate_chunks
+                previous_file_hashes = candidate_file_hashes
+                incremental_ready = True
+        if not incremental_ready:
+            print(
+                "Existing index has no compatible file manifest; "
+                "performing a full rebuild.",
+                file=sys.stderr,
+            )
+    elif incremental:
+        print(
+            "No existing index found; performing a full build.",
+            file=sys.stderr,
+        )
+
+    progress = tqdm(
+        desc="Checking files" if incremental else "Indexing files",
+        unit="file",
+    )
     try:
-        chunks, file_count, skipped = index_directory(
+        result = index_directory(
             raw_path,
             max_chunk_size,
             on_file=lambda _: progress.update(1),
+            on_files_discovered=lambda total: progress.reset(total=total),
+            previous_chunks=previous_chunks,
+            previous_file_hashes=previous_file_hashes,
+            incremental=incremental_ready,
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
@@ -55,15 +104,30 @@ def index(
     finally:
         progress.close()
 
-    for warning in skipped:
+    for warning in result.skipped:
         print(f"Warning: skipping {warning}", file=sys.stderr)
 
-    output_path = Path(processed_directory) / "index.json"
-    write_json(output_path, {"version": 1, "chunks": chunks})
-    print(
-        f"Indexed {len(chunks)} chunks from {file_count} files into "
-        f"{output_path}."
+    write_index_json(
+        output_path,
+        {
+            "version": 3,
+            "max_chunk_size": max_chunk_size,
+            "file_hashes": result.file_hashes,
+        },
+        result.chunks,
     )
+    if incremental:
+        print(
+            f"Indexed {len(result.chunks)} chunks from {result.file_count} "
+            f"files; re-indexed {result.reindexed_file_count} files and "
+            f"removed {result.removed_file_count} deleted files into "
+            f"{output_path}."
+        )
+    else:
+        print(
+            f"Indexed {len(result.chunks)} chunks from "
+            f"{result.file_count} files into {output_path}."
+        )
     print(f"Total time: {time.perf_counter() - start_time:.2f} seconds")
 
 

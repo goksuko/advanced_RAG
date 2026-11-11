@@ -33,11 +33,20 @@ uv run python -m src evaluate --student_search_results_path data/processed/Stude
 ```
 
 The index command also accepts `--raw_directory` and `--processed_directory`.
-It writes two files to the processed directory: `index.json` (chunks and their
-lexical tokens) and `bm25.pkl` (the BM25 model built from those tokens). Search
-loads `bm25.pkl` instead of rebuilding it; if the file is missing or does not
-match `index.json`, it is rebuilt in memory from the stored tokens. Keep the
-two files together and re-run `index` after changing the tokenizer.
+It writes `index.json` with the chunks, maximum chunk size, and a SHA-256
+fingerprint for each indexed file. Use `--incremental` to reuse chunks from
+unchanged files, re-index changed or new files, and remove chunks for deleted
+files:
+
+```powershell
+uv run python -m src index --raw_directory data/raw --incremental
+```
+
+Incremental indexing compares file fingerprints, so it still reads files to
+detect content changes but only chunks files that changed. The first run, an
+older index without file fingerprints, or a changed chunk-size setting causes
+a full rebuild and writes metadata for subsequent incremental runs. Omitting
+`--incremental` always performs a full rebuild.
 Search commands accept `--index_path`, so input and output locations can be
 changed without modifying the source code. Long-running commands display
 progress bars with `tqdm`.

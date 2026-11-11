@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +47,18 @@ class _Segment:
     end: int
     symbol: str | None = None
     heading: str | None = None
+
+
+@dataclass(frozen=True)
+class IndexResult:
+    """Hold chunks and per-file state produced by an indexing pass."""
+
+    chunks: list[dict[str, object]]
+    file_hashes: dict[str, str]
+    file_count: int
+    reindexed_file_count: int
+    removed_file_count: int
+    skipped: list[str]
 
 
 def _line_start_offsets(text: str) -> list[int]:
@@ -274,32 +287,114 @@ def index_directory(
     raw_path: Path,
     max_chunk_size: int,
     on_file: Callable[[Path], None] | None = None,
-) -> tuple[list[dict[str, object]], int, list[str]]:
-    """Build chunks for indexable files below ``raw_path``."""
+    on_files_discovered: Callable[[int], None] | None = None,
+    previous_chunks: list[dict[str, object]] | None = None,
+    previous_file_hashes: dict[str, str] | None = None,
+    incremental: bool = False,
+) -> IndexResult:
+    """Build chunks, reusing unchanged file chunks when requested."""
     if not raw_path.is_dir():
         raise FileNotFoundError(f"raw directory not found: {raw_path}")
 
-    chunks: list[dict[str, object]] = []
     files = sorted(
         path for path in raw_path.rglob("*")
         if path.is_file() and _is_indexable(path)
     )
+    if on_files_discovered is not None:
+        on_files_discovered(len(files))
+    sources = {
+        path.relative_to(raw_path).as_posix()
+        for path in files
+    }
+    reuse_previous = (
+        incremental
+        and previous_chunks is not None
+        and previous_file_hashes is not None
+    )
+    reusable_chunks = previous_chunks if previous_chunks is not None else []
+    reusable_file_hashes = (
+        previous_file_hashes if previous_file_hashes is not None else {}
+    )
+    chunks_by_source: dict[str, list[dict[str, object]]] = {}
+    if reuse_previous:
+        for chunk in reusable_chunks:
+            source = chunk.get("source")
+            if isinstance(source, str):
+                chunks_by_source.setdefault(source, []).append(chunk)
+
+    previous_ids = []
+    if reuse_previous:
+        for chunk in reusable_chunks:
+            chunk_id = chunk.get("id")
+            if isinstance(chunk_id, int) and not isinstance(chunk_id, bool):
+                previous_ids.append(chunk_id)
+    next_chunk_id = (
+        max(previous_ids, default=-1) + 1 if reuse_previous else 0
+    )
+    file_hashes: dict[str, str] = {}
     skipped: list[str] = []
+    reindexed_file_count = 0
     for file_path in files:
         if on_file is not None:
             on_file(file_path)
         try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
+            content = file_path.read_bytes()
         except OSError as error:
             skipped.append(f"{file_path}: {error}")
+            old_hash = (
+                reusable_file_hashes.get(
+                    file_path.relative_to(raw_path).as_posix()
+                )
+                if reuse_previous
+                else None
+            )
+            if old_hash is not None:
+                file_hashes[
+                    file_path.relative_to(raw_path).as_posix()
+                ] = old_hash
+            else:
+                chunks_by_source.pop(
+                    file_path.relative_to(raw_path).as_posix(), None
+                )
             continue
         relative_source = file_path.relative_to(raw_path).as_posix()
+        file_hash = hashlib.sha256(content).hexdigest()
+        file_hashes[relative_source] = file_hash
+        if (
+            reuse_previous
+            and reusable_file_hashes.get(relative_source) == file_hash
+        ):
+            continue
+
+        text = content.decode("utf-8", errors="replace")
+        file_chunks: list[dict[str, object]] = []
         for chunk in chunk_text(text, file_path.suffix, max_chunk_size):
-            chunks.append(
+            file_chunks.append(
                 {
-                    "id": len(chunks),
+                    "id": next_chunk_id,
                     "source": relative_source,
                     **chunk,
                 }
             )
-    return chunks, len(files), skipped
+            next_chunk_id += 1
+        chunks_by_source[relative_source] = file_chunks
+        reindexed_file_count += 1
+
+    chunks = [
+        chunk
+        for source in sorted(sources)
+        for chunk in chunks_by_source.get(source, [])
+    ]
+    removed_file_count = (
+        len(set(reusable_file_hashes) - sources)
+        if reuse_previous
+        else 0
+    )
+    return IndexResult(
+        chunks=chunks,
+        file_hashes=file_hashes,
+        file_count=len(files),
+        reindexed_file_count=reindexed_file_count,
+        removed_file_count=removed_file_count,
+        skipped=skipped,
+    )

@@ -69,6 +69,48 @@ def write_json(path: Path, value: Any) -> None:
         raise CliError(f"Could not write {path}: {error}") from error
 
 
+def write_index_json(
+    path: Path,
+    metadata: dict[str, Any],
+    chunks: list[dict[str, Any]],
+) -> None:
+    """Write an index while reporting chunk serialization progress."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as file:
+            serialized_metadata = json.dumps(
+                metadata,
+                indent=2,
+                ensure_ascii=False,
+            )
+            file.write(serialized_metadata[:-1])
+            file.write(',\n  "chunks": [')
+            if chunks:
+                file.write("\n")
+                encoder = json.JSONEncoder(
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                for position, chunk in enumerate(
+                    tqdm(
+                        chunks,
+                        desc="Serializing and writing index",
+                        unit="chunk",
+                        total=len(chunks),
+                    )
+                ):
+                    if position:
+                        file.write(",\n")
+                    serialized_chunk = encoder.encode(chunk)
+                    file.write(
+                        "    " + serialized_chunk.replace("\n", "\n    ")
+                    )
+                file.write("\n  ")
+            file.write("]\n}\n")
+    except OSError as error:
+        raise CliError(f"Could not write {path}: {error}") from error
+
+
 def load_index(index_path: Path) -> list[dict[str, Any]]:
     """Load valid searchable chunks from an index file."""
     data = read_json(index_path)

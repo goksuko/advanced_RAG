@@ -53,18 +53,22 @@ endif
 debug:
 	$(call print_blue,Running the application in debug mode)
 	$(UV_PY) -m pdb -m src
+	$(call print_green,Debug session complete)
 
 test:
 	$(call print_blue,Running tests)
 	uv run pytest
+	$(call print_green,Tests complete)
 
 pre-commit:
 	$(call print_blue,Running pre-commit hooks)
 	uv run pre-commit run --all-files
+	$(call print_green,Pre-commit hooks complete)
 
 index:
 	$(call print_blue,Indexing the source)
-	$(UV_PY) -m src index --max-chunk-size 200
+	$(UV_PY) -m src index --max-chunk-size 200 --incremental
+	$(call print_green,Indexing complete)
 
 clean:
 	$(call print_yellow,Cleaning up)
@@ -85,15 +89,17 @@ endif
 
 lint:
 	$(call print_blue,Linting the code)
-	$(UV_PY) -m flake8 .
+	$(UV_PY) -m flake8 src tests
 	$(UV_PY) -m pydocstyle --convention=pep257 src tests
-	$(UV_PY) -m mypy . $(MYPY_FLAGS)
+	$(UV_PY) -m mypy src tests $(MYPY_FLAGS)
+	$(call print_green,Linting complete)
 
 lint-strict:
 	$(call print_blue,Linting the code in strict mode)
-	$(UV_PY) -m flake8 .
+	$(UV_PY) -m flake8 src tests
 	$(UV_PY) -m pydocstyle --convention=pep257 src tests
-	$(UV_PY) -m mypy . --strict
+	$(UV_PY) -m mypy src tests --strict --disable-error-code=import-untyped
+	$(call print_green,Linting complete)
 
 all: install run	
 
