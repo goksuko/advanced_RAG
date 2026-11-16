@@ -1,4 +1,4 @@
-UV_PY = uv run python
+UV_PY = uv run --env-file .env python
 
 MYPY_FLAGS = --warn-return-any --warn-unused-ignores --ignore-missing-imports --disallow-untyped-defs --check-untyped-defs
 

@@ -136,3 +136,19 @@ uv run python -m src search_dataset --dataset_path data/questions.json --k 5 --r
 
 BM25 remains the default. Semantic requests report an error if the model or
 vector index is unavailable rather than falling back to lexical retrieval.
+
+Select hybrid retrieval to combine BM25 and dense rankings using reciprocal
+rank fusion (RRF). RRF contributes `1 / (60 + rank)` from each ranking, so the
+two different score scales do not need normalization. Hybrid retrieval uses
+the same semantic model and vector index as semantic-only retrieval and
+reports an error if they are unavailable:
+
+```powershell
+uv run python -m src search "How are adapter weights loaded?" --k 5 --retrieval_method hybrid
+uv run python -m src search_dataset --dataset_path data/questions.json --k 5 --retrieval_method hybrid
+uv run python -m src answer "How are adapter weights loaded?" --k 5 --retrieval_method hybrid
+```
+
+BM25 remains useful for exact identifiers, while semantic retrieval can
+surface conceptually related chunks. Hybrid scores are RRF scores, not BM25
+scores or cosine similarities.

@@ -11,3 +11,6 @@ wheels/
 
 #vllm
 data/
+
+# Environment variables
+.env

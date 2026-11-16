@@ -14,6 +14,7 @@ from tqdm import tqdm
 from .semantic import SemanticIndexError, search_vector_index
 
 _TOKEN_PATTERN = re.compile(r"[^\W\s]+", re.UNICODE)
+_RRF_K = 60
 _QUERY_FIELDS = ("query", "question", "prompt", "input", "text")
 _SOURCE_FIELDS = (
     "sources",
@@ -255,6 +256,66 @@ def _search_chunks_bm25(
     return scored[:k]
 
 
+def _hybrid_chunk_key(chunk: dict[str, Any]) -> tuple[str, ...]:
+    chunk_id = chunk.get("chunk_id")
+    if chunk_id is not None:
+        return ("id", str(chunk_id))
+    return (
+        "content",
+        str(chunk.get("source", "")),
+        str(chunk.get("text", "")),
+    )
+
+
+def _search_chunks_hybrid(
+    chunks: list[dict[str, Any]],
+    query: str,
+    k: int,
+    vector_index_path: Path,
+) -> list[dict[str, Any]]:
+    """Fuse complete BM25 and semantic rankings using reciprocal rank."""
+    if not query.strip() or k == 0:
+        return []
+
+    lexical_results = _search_chunks_bm25(chunks, query, len(chunks))
+    try:
+        semantic_results = search_vector_index(
+            chunks, query, len(chunks), vector_index_path
+        )
+    except SemanticIndexError as error:
+        raise CliError(str(error)) from error
+
+    chunk_by_key = {
+        _hybrid_chunk_key({**chunk, "chunk_id": chunk.get("id")}): chunk
+        for chunk in chunks
+    }
+    fused_scores: dict[tuple[str, ...], float] = {}
+    for results in (lexical_results, semantic_results):
+        for rank, result in enumerate(results, start=1):
+            key = _hybrid_chunk_key(result)
+            fused_scores[key] = fused_scores.get(key, 0.0) + (
+                1.0 / (_RRF_K + rank)
+            )
+
+    fused = [
+        {
+            **chunk_by_key[key],
+            "score": round(score, 6),
+            "chunk_id": chunk_by_key[key].get("id"),
+        }
+        for key, score in fused_scores.items()
+        if key in chunk_by_key
+    ]
+    fused.sort(
+        key=lambda result: (
+            -result["score"],
+            str(result["source"]),
+            str(result.get("chunk_id", "")),
+        )
+    )
+    return fused[:k]
+
+
 def search_chunks(
     chunks: list[dict[str, Any]],
     query: str,
@@ -278,8 +339,17 @@ def search_chunks(
             )
         except SemanticIndexError as error:
             raise CliError(str(error)) from error
+    if retrieval_method == "hybrid":
+        if vector_index_path is None:
+            raise CliError(
+                "A vector index path is required for hybrid retrieval."
+            )
+        return _search_chunks_hybrid(
+            chunks, query, k, vector_index_path
+        )
     raise CliError(
-        "retrieval_method must be 'bm25', 'semantic', or 'token_overlap'."
+        "retrieval_method must be 'bm25', 'semantic', 'hybrid', or "
+        "'token_overlap'."
     )
 
 
