@@ -152,3 +152,21 @@ uv run python -m src answer "How are adapter weights loaded?" --k 5 --retrieval_
 BM25 remains useful for exact identifiers, while semantic retrieval can
 surface conceptually related chunks. Hybrid scores are RRF scores, not BM25
 scores or cosine similarities.
+
+## Retrieval caching
+
+Search, dataset-search, and answer commands persist query results in a
+SQLite cache beside the selected index (for example,
+`data/processed/index.query-cache.sqlite3`). The cache keeps up to 500
+least-recently-used results and keys them by query, `k`, retrieval method, and
+the current index-file generation. Semantic and hybrid entries also depend
+on the semantic vector index. Updating either relevant index file therefore
+causes a cache miss. Successful full or incremental indexing also clears the
+query cache immediately; changes made outside the index command are handled
+by the generation key, with stale entries removed as the cache fills. Delete
+the SQLite file to clear the cache manually. Cache hits and misses are
+available at debug log level.
+
+Within a running process, BM25 tokenization/index state is reused for the two
+most recently searched chunk collections, and the sentence-transformer model
+is loaded once and reused for semantic queries.

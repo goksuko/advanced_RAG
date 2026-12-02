@@ -11,6 +11,11 @@ import fire
 from tqdm import tqdm
 
 from .indexer import index_directory
+from .query_cache import (
+    QueryCacheError,
+    QueryResultCache,
+    query_cache_path,
+)
 from .searcher import (
     CliError,
     answer,
@@ -130,6 +135,14 @@ def index(
     except (CliError, SemanticIndexError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return
+    try:
+        QueryResultCache(query_cache_path(output_path)).clear()
+    except QueryCacheError as error:
+        print(
+            f"Warning: index updated, but could not clear the query cache: "
+            f"{error}",
+            file=sys.stderr,
+        )
     if incremental:
         print(
             f"Indexed {len(result.chunks)} chunks from {result.file_count} "

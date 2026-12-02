@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
 from rank_bm25 import BM25Okapi
 from tqdm import tqdm
 
+from .query_cache import (
+    QueryCacheError,
+    QueryResultCache,
+    query_cache_path,
+)
 from .semantic import SemanticIndexError, search_vector_index
 
 _TOKEN_PATTERN = re.compile(r"[^\W\s]+", re.UNICODE)
 _RRF_K = 60
+_QUERY_CACHE_VERSION = 1
 _QUERY_FIELDS = ("query", "question", "prompt", "input", "text")
 _SOURCE_FIELDS = (
     "sources",
@@ -230,17 +239,10 @@ def _search_chunks_bm25(
     if not query_tokens:
         return []
 
-    tokenized_chunks = [_tokens(str(chunk["text"])) for chunk in chunks]
-    if not tokenized_chunks:
+    texts = tuple(str(chunk["text"]) for chunk in chunks)
+    if not texts:
         return []
-    bm25 = BM25Okapi(
-        tqdm(
-            tokenized_chunks,
-            desc="Building BM25 index",
-            unit="chunk",
-            leave=False,
-        )
-    )
+    bm25, chunk_token_sets = _bm25_index(texts)
     scores = bm25.get_scores(query_tokens)
     scored = [
         {
@@ -249,11 +251,28 @@ def _search_chunks_bm25(
             "score": round(float(score), 6),
             "chunk_id": chunk.get("id"),
         }
-        for chunk, score in zip(chunks, scores)
-        if set(query_tokens).intersection(_tokens(str(chunk["text"])))
+        for position, (chunk, score) in enumerate(zip(chunks, scores))
+        if set(query_tokens).intersection(chunk_token_sets[position])
     ]
     scored.sort(key=lambda result: (-result["score"], result["source"]))
     return scored[:k]
+
+
+@lru_cache(maxsize=2)
+def _bm25_index(
+    texts: tuple[str, ...],
+) -> tuple[BM25Okapi, tuple[frozenset[str], ...]]:
+    """Build and retain BM25 state for recently used chunk collections."""
+    tokenized_chunks = [_tokens(text) for text in texts]
+    bm25 = BM25Okapi(
+        tqdm(
+            tokenized_chunks,
+            desc="Building BM25 index",
+            unit="chunk",
+            leave=False,
+        )
+    )
+    return bm25, tuple(frozenset(tokens) for tokens in tokenized_chunks)
 
 
 def _hybrid_chunk_key(chunk: dict[str, Any]) -> tuple[str, ...]:
@@ -357,6 +376,82 @@ def _vector_index_path(index_path: Path) -> Path:
     return index_path.with_name(f"{index_path.stem}.semantic.npz")
 
 
+def _query_cache_path(index_path: Path) -> Path:
+    return query_cache_path(index_path)
+
+
+def _file_generation(path: Path) -> tuple[str, int, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise CliError(
+            f"Could not inspect index file {path}: {error}"
+        ) from error
+    return (
+        str(path.resolve()),
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+    )
+
+
+def _cache_key(
+    query: str,
+    k: int,
+    retrieval_method: str,
+    index_path: Path,
+    vector_index_path: Path,
+) -> str:
+    generation = [
+        _QUERY_CACHE_VERSION,
+        _file_generation(index_path),
+    ]
+    if retrieval_method in ("semantic", "hybrid"):
+        generation.append(_file_generation(vector_index_path))
+    cache_data = json.dumps(
+        [generation, retrieval_method, query, k],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(cache_data.encode("utf-8")).hexdigest()
+
+
+def _search_chunks_cached(
+    chunks: list[dict[str, Any]],
+    query: str,
+    k: int,
+    retrieval_method: str,
+    index_path: Path,
+) -> list[dict[str, Any]]:
+    """Search with a persistent cache keyed to the current index files."""
+    vector_path = _vector_index_path(index_path)
+    cache = QueryResultCache(_query_cache_path(index_path))
+    try:
+        key = _cache_key(
+            query, k, retrieval_method, index_path, vector_path
+        )
+        cached_results = cache.get(key)
+        if cached_results is not None:
+            logging.getLogger(__name__).debug(
+                "Query cache hit for retrieval method %s.",
+                retrieval_method,
+            )
+            return cached_results
+        logging.getLogger(__name__).debug(
+            "Query cache miss for retrieval method %s.",
+            retrieval_method,
+        )
+        results = search_chunks(
+            chunks, query, k, retrieval_method, vector_path
+        )
+        cache.put(key, results)
+        return results
+    except QueryCacheError as error:
+        raise CliError(str(error)) from error
+
+
 def search(
     query: str = "",
     k: int = 5,
@@ -370,12 +465,12 @@ def search(
     try:
         k = positive_k(k)
         index_file = Path(index_path)
-        results = search_chunks(
+        results = _search_chunks_cached(
             load_index(index_file),
             query,
             k,
             retrieval_method,
-            _vector_index_path(index_file),
+            index_file,
         )
     except CliError as error:
         print(f"Error: {error}", file=sys.stderr)
@@ -402,12 +497,12 @@ def search_dataset(
             tqdm(dataset_records, desc="Searching dataset", unit="query")
         ):
             query = record_query(record)
-            hits = search_chunks(
+            hits = _search_chunks_cached(
                 chunks,
                 query,
                 k,
                 retrieval_method,
-                _vector_index_path(index_file),
+                index_file,
             )
             results.append(
                 {
@@ -460,12 +555,12 @@ def answer(
     try:
         k = positive_k(k)
         index_file = Path(index_path)
-        hits = search_chunks(
+        hits = _search_chunks_cached(
             load_index(index_file),
             query,
             k,
             retrieval_method,
-            _vector_index_path(index_file),
+            index_file,
         )
     except CliError as error:
         print(f"Error: {error}", file=sys.stderr)

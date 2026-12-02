@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ class SemanticIndexError(ValueError):
     """Represent an expected error while building or using a vector index."""
 
 
+@lru_cache(maxsize=1)
 def _load_model() -> Any:
     """Load the sentence-transformer model on CPU."""
     try:
