@@ -10,6 +10,7 @@ from pathlib import Path
 import fire
 from tqdm import tqdm
 
+from .api import serve as serve_api
 from .indexer import index_directory
 from .query_cache import (
     QueryCacheError,
@@ -167,6 +168,7 @@ def main() -> None:
     fire.Fire(
         {
             "index": index,
+            "serve": serve_api,
             "search": search,
             "search_dataset": search_dataset,
             "answer": answer,

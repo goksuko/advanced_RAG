@@ -1,3 +1,5 @@
+# Still an ongoing project
+
 ## CLI
 
 The command-line interface is invoked through Python Fire:
@@ -18,6 +20,30 @@ Search or answer one query:
 uv run python -m src search "your query" --k 5
 uv run python -m src answer "your query" --k 5
 ```
+
+Expose the local index over a localhost HTTP API:
+
+```powershell
+uv run python -m src serve --host 127.0.0.1 --port 8000
+```
+
+The API provides `GET /health`, `POST /query`, and `POST /answer`.
+Query and answer requests use a JSON body with `query`, optional `k`, and
+optional `retrieval_method` (`bm25`, `semantic`, `hybrid`, or
+`token_overlap`):
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/query `
+  -Method Post -ContentType "application/json" `
+  -Body '{"query":"How are adapter weights loaded?","k":5}'
+Invoke-RestMethod http://127.0.0.1:8000/answer `
+  -Method Post -ContentType "application/json" `
+  -Body '{"query":"How are adapter weights loaded?","k":5}'
+```
+
+The server uses `data/processed/index.json` by default; select another index
+with `--index_path`. It binds to `127.0.0.1` by default and does not provide
+authentication, so do not expose it on an untrusted network.
 
 Run a dataset and save its results:
 
